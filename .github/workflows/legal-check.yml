@@ -1,0 +1,58 @@
+name: Static legal-site security and link checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.html'
+      - '.github/workflows/legal-check.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '*.html'
+      - '.github/workflows/legal-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  static-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate inert static HTML and safe internal links
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          class Check(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.links=[]
+                  self.scripts=[]
+                  self.event_handlers=[]
+              def handle_starttag(self, tag, attrs):
+                  d=dict(attrs)
+                  if tag=="script" or tag=="iframe":
+                      self.scripts.append(tag)
+                  for name,value in attrs:
+                      if name.lower().startswith("on"):
+                          self.event_handlers.append(name)
+                      if tag=="a" and name=="href":
+                          self.links.append(value)
+          for filename in ("privacy.html","terms.html"):
+              c=Check()
+              c.feed(Path(filename).read_text(encoding="utf-8"))
+              assert not c.scripts, (filename,c.scripts)
+              assert not c.event_handlers, (filename,c.event_handlers)
+              for url in c.links:
+                  p=urlsplit(url)
+                  if p.scheme:
+                      assert p.scheme=="https" and p.hostname=="github.com", (filename,url)
+                  else:
+                      assert not p.netloc and (Path(filename).parent/p.path).is_file(), (filename,url)
+              print(filename,"OK",len(c.links),"safe links")
+          PY
